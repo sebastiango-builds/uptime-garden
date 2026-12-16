@@ -1,0 +1,8 @@
+# Local secrets: the Grafana admin password lives only in monitoring/.env
+.env
+
+# Editor and OS files
+.vscode/
+.idea/
+*.swp
+.DS_Store
