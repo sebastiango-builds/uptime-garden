@@ -1,0 +1,38 @@
+creator@uptimegarden-n:~/monitoring$ echo prom/prometheus:v3.13.5 prom/alertmanager:v0.33.1 grafana/grafana:13.1.0 prom/node-exporter:v1.11.1 | xargs -n1 docker pull -q
+docker.io/prom/prometheus:v3.13.5
+docker.io/prom/alertmanager:v0.33.1
+docker.io/grafana/grafana:13.1.0
+docker.io/prom/node-exporter:v1.11.1
+creator@uptimegarden-n:~/monitoring$ docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" --entrypoint promtool prom/prometheus:v3.13.5 check config /etc/prometheus/prometheus.yml
+Checking /etc/prometheus/prometheus.yml
+ SUCCESS: /etc/prometheus/prometheus.yml is valid prometheus config file syntax
+
+creator@uptimegarden-n:~/monitoring$ docker run --rm -v "$PWD/alertmanager:/etc/alertmanager:ro" --entrypoint amtool prom/alertmanager:v0.33.1 check-config /etc/alertmanager/alertmanager.yml
+Checking '/etc/alertmanager/alertmanager.yml'  SUCCESS
+Found:
+ - global config
+ - route
+ - 1 inhibit rules
+ - 2 receivers
+ - 0 templates
+
+
+creator@uptimegarden-n:~/monitoring$ grep -c '' compose.yaml && grep -nP '\t' compose.yaml || echo NO_TABS
+68
+NO_TABS
+creator@uptimegarden-n:~/monitoring$ docker compose config --quiet && echo COMPOSE_OK
+COMPOSE_OK
+
+creator@uptimegarden-n:~/monitoring$ docker compose ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}'
+NAME            STATUS         PORTS
+alertmanager    Up 2 minutes   0.0.0.0:9093->9093/tcp, [::]:9093->9093/tcp
+grafana         Up 2 minutes   0.0.0.0:3000->3000/tcp, [::]:3000->3000/tcp
+node-exporter   Up 2 minutes   9100/tcp
+prometheus      Up 2 minutes   0.0.0.0:9090->9090/tcp, [::]:9090->9090/tcp
+creator@uptimegarden-n:~/monitoring$ curl -s 'http://localhost:9090/api/v1/targets?state=active' | grep -oE '"(scrapePool|lastError|health)":"[^"]*"' | paste - - -
+"scrapePool":"alertmanager"	"lastError":""	"health":"up"
+"scrapePool":"grafana"	"lastError":""	"health":"up"
+"scrapePool":"node"	"lastError":""	"health":"up"
+"scrapePool":"prometheus"	"lastError":""	"health":"up"
+creator@uptimegarden-n:~/monitoring$ (. ./.env; curl -s -u "admin:$GRAFANA_ADMIN_PASSWORD" http://localhost:3000/api/datasources/uid/prometheus/health); echo
+{"details":{"application":"Prometheus","features":{"rulerApiEnabled":false}},"message":"Successfully queried the Prometheus API.","status":"OK"}

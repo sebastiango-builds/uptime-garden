@@ -1,0 +1,13 @@
+# Grafana data source provisioning: loaded automatically when Grafana starts.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus            # fixed ID so dashboards (Chapter 4) can refer to it
+    type: prometheus
+    access: proxy              # the Grafana server queries Prometheus, not the browser
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false            # managed by this file, not the UI
+    jsonData:
+      timeInterval: 15s        # matches Prometheus scrape_interval

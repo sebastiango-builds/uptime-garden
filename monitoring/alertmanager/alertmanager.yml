@@ -1,0 +1,11 @@
+# Alertmanager configuration: how alerts are grouped and where they are sent.
+# In this release every alert goes to the "null" receiver (dropped); routing SLO alerts to a chat channel comes in a later release.
+route:
+  receiver: "null"
+  group_by: ["alertname", "job"]  # alerts with the same name and job go in one notification
+  group_wait: 30s                 # wait before the first notification of a new group
+  group_interval: 5m              # wait before notifying about new alerts in a group
+  repeat_interval: 4h             # resend a still-firing alert this often
+
+receivers:
+  - name: "null"
