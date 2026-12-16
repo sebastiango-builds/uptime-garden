@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# check-monitoring-stack.sh: repeat the checks of docs/evidence/ on the host that runs the stack.
+# Read-only: it changes no file and no container.
+#
+# Usage: tests/check-monitoring-stack.sh [path-to-monitoring-folder]
+#   default folder: ../monitoring relative to this script
+# Needs: docker with the compose plugin, curl, a running stack, monitoring/.env with GRAFANA_ADMIN_PASSWORD.
+# Exit codes: 0 all checks pass, 1 at least one check failed, 2 usage or missing prerequisite.
+set -euo pipefail
+
+usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; }
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+esac
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MON_DIR="${1:-$SCRIPT_DIR/../monitoring}"
+[ -d "$MON_DIR" ] || { echo "ERROR: folder $MON_DIR not found" >&2; exit 2; }
+MON_DIR="$(cd "$MON_DIR" && pwd)"   # absolute path, needed for the docker volume mounts
+COMPOSE="$MON_DIR/compose.yaml"
+
+[ -f "$COMPOSE" ] || { echo "ERROR: $COMPOSE not found" >&2; exit 2; }
+command -v docker >/dev/null || { echo "ERROR: docker not found" >&2; exit 2; }
+command -v curl >/dev/null || { echo "ERROR: curl not found" >&2; exit 2; }
+
+# Image tags come from compose.yaml, so the check uses the same pinned versions as the stack.
+image_of() { grep -m1 -oE "image: *$1:[^[:space:]]+" "$COMPOSE" | sed 's/^image: *//'; }
+PROM_IMAGE="$(image_of 'prom/prometheus')"
+AM_IMAGE="$(image_of 'prom/alertmanager')"
+[ -n "$PROM_IMAGE" ] && [ -n "$AM_IMAGE" ] || { echo "ERROR: image tags not found in $COMPOSE" >&2; exit 2; }
+
+FAILED=0
+pass() { echo "PASS: $1"; }
+fail() { echo "FAIL: $1"; FAILED=1; }
+
+# 1. Prometheus config
+if docker run --rm -v "$MON_DIR/prometheus:/etc/prometheus:ro" --entrypoint promtool "$PROM_IMAGE" \
+     check config /etc/prometheus/prometheus.yml >/dev/null; then
+  pass "promtool check config"
+else
+  fail "promtool check config"
+fi
+
+# 2. Alertmanager config
+if docker run --rm -v "$MON_DIR/alertmanager:/etc/alertmanager:ro" --entrypoint amtool "$AM_IMAGE" \
+     check-config /etc/alertmanager/alertmanager.yml >/dev/null; then
+  pass "amtool check-config"
+else
+  fail "amtool check-config"
+fi
+
+# 3. Compose file: valid and without tabs
+if docker compose -f "$COMPOSE" config --quiet; then
+  pass "docker compose config --quiet"
+else
+  fail "docker compose config --quiet"
+fi
+if grep -q "$(printf '\t')" "$COMPOSE"; then
+  fail "compose.yaml contains tabs"
+else
+  pass "compose.yaml has no tabs"
+fi
+
+# 4. All four containers running
+for svc in prometheus alertmanager grafana node-exporter; do
+  if docker compose -f "$COMPOSE" ps --status running --services | grep -qx "$svc"; then
+    pass "container $svc running"
+  else
+    fail "container $svc not running"
+  fi
+done
+
+# 5. Prometheus targets: four pools, all up
+TARGETS="$(curl -s 'http://localhost:9090/api/v1/targets?state=active' || true)"
+# grep finds nothing in the good case (no target down): '|| true' keeps pipefail from ending the script
+UP_COUNT="$({ printf '%s' "$TARGETS" | grep -oE '"health":"up"' || true; } | wc -l)"
+NOT_UP="$({ printf '%s' "$TARGETS" | grep -oE '"health":"(down|unknown)"' || true; } | wc -l)"
+if [ "$UP_COUNT" -eq 4 ] && [ "$NOT_UP" -eq 0 ]; then
+  pass "Prometheus targets: 4 up"
+else
+  fail "Prometheus targets: $UP_COUNT up, $NOT_UP not up (expected 4 up)"
+fi
+
+# 6. Grafana data source health (password from .env, never printed)
+ENV_FILE="$MON_DIR/.env"
+if [ -r "$ENV_FILE" ]; then
+  GRAFANA_ADMIN_PASSWORD="$(grep -m1 '^GRAFANA_ADMIN_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)"
+  HEALTH="$(curl -s -u "admin:$GRAFANA_ADMIN_PASSWORD" http://localhost:3000/api/datasources/uid/prometheus/health || true)"
+  unset GRAFANA_ADMIN_PASSWORD
+  if printf '%s' "$HEALTH" | grep -q '"status":"OK"'; then
+    pass "Grafana data source prometheus: OK"
+  else
+    fail "Grafana data source prometheus: not OK"
+  fi
+else
+  fail "Grafana data source: $ENV_FILE not readable"
+fi
+
+if [ "$FAILED" -eq 0 ]; then echo "RESULT: PASS"; else echo "RESULT: FAIL"; fi
+exit "$FAILED"
