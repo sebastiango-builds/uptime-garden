@@ -1,35 +1,42 @@
 # Uptime Garden
 
-A lab monitoring stack (Prometheus, Alertmanager, Grafana, node-exporter) on one Debian VM, built with Docker Compose and kept as configuration as code.
+A lab for observability on one Debian VM: a monitoring stack (Prometheus, Alertmanager, Grafana, node-exporter) and a small demo service with RED metrics and a load generator, all in one Docker Compose project kept as configuration as code.
 
 ## Scope
 
 In scope (this release):
 
 - One Debian 13 (trixie) VM `uptimegarden-n` as a KVM guest, with Docker CE and the Compose plugin from the official Docker apt repository.
-- The Compose project `monitoring` with four containers and pinned image tags.
-- The configuration files of the stack, as they ran on the host during the build, with one deliberate exception in Alertmanager.
+- The Compose project `monitoring` with six containers: the monitoring stack with pinned image tags, and `shop-api` and `loadgen` built from `monitoring/app/`.
+- `shop-api`: a small FastAPI service that simulates a shop and exposes RED metrics (rate, errors, duration) on `/metrics`.
+- `loadgen`: a load generator that sends a steady mix of requests to `shop-api`.
+- A fifth Prometheus scrape job for `shop-api`, and queries for the request rate by status and the p95 latency per route.
 - Config checks before start, a check script in `tests/`, and evidence of the checks in `docs/evidence/`.
 
 Out of scope (this release):
 
-- Any monitored application, alert rules, dashboards and notification routing.
+- Alert rules, dashboards and notification routing.
+- A database behind `shop-api`.
 - Provisioning of the VM itself (the VM and the Docker install were set up by hand).
 
 ## Architecture overview
 
-One VM runs one Compose project. Prometheus scrapes itself, Alertmanager, Grafana and node-exporter; it sends alerts to Alertmanager; Grafana reads from Prometheus through a data source that is provisioned from a file. Only the three web UIs are published on the host (3000, 9090, 9093); node-exporter stays inside the Compose network.
+One VM runs one Compose project. `loadgen` sends requests to `shop-api` over the Compose network. Prometheus scrapes `shop-api`, itself, Alertmanager, Grafana and node-exporter; it sends alerts to Alertmanager; Grafana reads from Prometheus through a data source that is provisioned from a file. The web UIs (3000, 9090, 9093) and `shop-api` (8000) are published on the host; node-exporter stays inside the Compose network.
 
 ```mermaid
 flowchart LR
   subgraph vm["uptimegarden-n (Debian 13, Docker CE)"]
     subgraph cp["Compose project: monitoring"]
+      L[loadgen]
+      S[shop-api :8000]
       P[Prometheus :9090]
       A[Alertmanager :9093]
       G[Grafana :3000]
       N[node-exporter :9100]
     end
   end
+  L -- HTTP requests --> S
+  P -- scrape /metrics --> S
   P -- scrape --> N
   P -- scrape --> A
   P -- scrape --> G
@@ -45,13 +52,16 @@ Details: [docs/architecture/overview.md](docs/architecture/overview.md). Address
 | component | version | why |
 |---|---|---|
 | Debian 13 (trixie) VM, KVM guest | kernel 6.12.121+deb13-cloud-amd64 | one small VM is enough for a single node lab |
-| Docker CE with Compose plugin | Engine 29.10.2, Compose v5.8.1 | the whole stack is one `compose.yaml` in one project folder; installed from the official Docker apt repo with a signed keyring |
-| Prometheus | v3.13.5 | collects the metrics by scraping and evaluates alert rules (none yet) |
+| Docker CE with Compose plugin | Engine 29.10.2, Compose v5.8.1 | the whole lab is one `compose.yaml` in one project folder; installed from the official Docker apt repo with a signed keyring |
+| Prometheus | v3.13.5 | collects the metrics by scraping, also from `shop-api`, and answers the RED queries |
 | Alertmanager | v0.33.1 | receives alerts from Prometheus and groups them; in this release every alert goes to the `null` receiver |
 | Grafana | 13.1.0 | UI for the metrics; its Prometheus data source comes from a provisioning file, not from clicks |
 | node-exporter | v1.11.1 | host metrics of the VM for Prometheus; it reads `/proc`, `/sys` and `/` of the host read-only |
+| Python | 3.13 (`python:3.13-slim` base image) | small base image for the demo service and the load generator |
+| FastAPI, uvicorn | 0.136.1, 0.47.0 | a small async web service with little code |
+| prometheus-client | 0.25.0 | counter and histogram for the RED metrics, served on `/metrics` |
 
-All image tags are pinned in [monitoring/compose.yaml](monitoring/compose.yaml), so a new pull gives the same versions.
+All image tags are pinned in [monitoring/compose.yaml](monitoring/compose.yaml) and the Python packages in [monitoring/app/requirements.txt](monitoring/app/requirements.txt), so a new build gives the same versions.
 
 ## Repo structure
 
@@ -62,10 +72,11 @@ All image tags are pinned in [monitoring/compose.yaml](monitoring/compose.yaml),
 │   ├── architecture/overview.md       containers, versions, scrape pools, data flow
 │   ├── evidence/                      one evidence page per topic, outputs in outputs/
 │   ├── network/network-plan.md        IP plan of the VM, published ports, access path
-│   └── troubleshooting/troubleshooting.md   issues seen during the build
+│   └── troubleshooting/troubleshooting.md   issues seen during the builds
 ├── monitoring/                        the Compose project folder (same layout as ~/monitoring on the host)
 │   ├── compose.yaml
 │   ├── .env.example                   placeholder for the Grafana admin password
+│   ├── app/                           shop-api and loadgen: main.py, loadgen.py, requirements.txt, Dockerfile
 │   ├── prometheus/prometheus.yml
 │   ├── alertmanager/alertmanager.yml
 │   └── grafana/provisioning/datasources/prometheus.yml
@@ -76,7 +87,7 @@ All image tags are pinned in [monitoring/compose.yaml](monitoring/compose.yaml),
 
 Prerequisites: Docker CE with the Compose plugin, a user in the `docker` group (a new login is needed after the group change, see [troubleshooting](docs/troubleshooting/troubleshooting.md)).
 
-The only secret is the Grafana admin password. It lives in `monitoring/.env` (mode 600), which is in `.gitignore`; `compose.yaml` refuses to start without it (`${GRAFANA_ADMIN_PASSWORD:?set it in .env}`). These steps are the ones used in the build, run from the `monitoring/` folder:
+The only secret is the Grafana admin password. It lives in `monitoring/.env` (mode 600), which is in `.gitignore`; `compose.yaml` refuses to start without it (`${GRAFANA_ADMIN_PASSWORD:?set it in .env}`). The share of failing orders of `shop-api` can be set with `SHOP_ERROR_RATE` in the same file (default 0.02). These steps are the ones used in the builds, run from the `monitoring/` folder:
 
 ```bash
 # 1. create the local .env with a random password (never commit it)
@@ -87,16 +98,28 @@ docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" --entrypoint promtool pr
 docker run --rm -v "$PWD/alertmanager:/etc/alertmanager:ro" --entrypoint amtool prom/alertmanager:v0.33.1 check-config /etc/alertmanager/alertmanager.yml
 docker compose config --quiet && echo COMPOSE_OK
 
-# 3. start the stack
-docker compose up -d
+# 3. build the app images and start the stack
+docker compose up -d --build
 
-# 4. check the running stack (config checks, containers, targets, Grafana data source)
+# 4. after a change of prometheus.yml: reload without restart
+curl -s -X POST localhost:9090/-/reload
+
+# 5. check the app by hand
+for p in / /api/products/3 /api/products/99; do curl -s -w ' -> %{http_code}\n' localhost:8000$p; done
+curl -s localhost:8000/metrics | grep -E '^http_request(s_total|_duration_seconds_count)'
+
+# 6. check the running stack (config checks, containers, targets, Grafana data source, shop-api)
 ../tests/check-monitoring-stack.sh
 ```
 
-The check script repeats the checks whose outputs are in [docs/evidence/](docs/evidence/). It was run on the host after the build and passed.
+The check script repeats the checks whose outputs are in [docs/evidence/](docs/evidence/). It was run on the host on 2026-12-14 and passed (15 of 15 checks).
 
-Access to the web UIs: Grafana on port 3000, Prometheus on 9090, Alertmanager on 9093, published on `0.0.0.0` of the VM. From the admin side the UIs are reached through an SSH tunnel over the jump host 10.31.0.10; Grafana, Prometheus and Alertmanager were opened successfully in the browser through SSH port forwarding (the lab runs nested in Proxmox). The lab addresses are private and reachable only through a VPN and SSH, which is why they are shared here; the address of the outer host is not the real one.
+RED queries in the Prometheus UI (`http://localhost:9090` on the VM, or through the SSH tunnel in the [network plan](docs/network/network-plan.md)):
+
+```
+sum by (status) (rate(http_requests_total[1m]))
+histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))
+```
 
 ## Operations
 
@@ -105,44 +128,52 @@ Standard Docker Compose commands, run from `monitoring/` (not part of the eviden
 - Logs of one service: `docker compose logs <service>`
 - Stop the stack: `docker compose down` keeps the three named volumes; `docker compose down -v` deletes them with all data.
 - Backup: none of the volumes yet (see limitations).
-- Rollback: check out the previous tag of this repo and run `docker compose up -d` again.
+- Rollback: check out the previous tag of this repo and run `docker compose up -d --build` again.
 
 ## Design decisions
 
 | decision | reason | trade-off |
 |---|---|---|
-| Config files taken from the host into the repo, docs describe only what is in them | the repo is the configuration as code of what really ran | the files are the hand-typed state of the build, not generated or templated |
+| Config files and app code taken from the host into the repo, docs describe only what is in them | the repo is the configuration as code of what really ran | the files were typed by hand on the host; only the comments were cleaned up afterwards |
+| `shop-api` and `loadgen` in the same Compose project as the monitoring stack | the whole lab stays one `compose.yaml`; Prometheus reaches the app by service name | app and monitoring share one host and fail together |
+| One image build context for both `shop-api` and `loadgen` | one Dockerfile, one set of pinned dependencies | the load generator image carries the app code too |
+| Route templates as metric labels, `/metrics` and `/healthz` left out | every product ID does not create a new time series; only real traffic is counted | raw paths are not visible in the metrics |
+| One uvicorn process, app runs as an unprivileged user | the default registry of prometheus-client needs a single process; no root in the container | no scaling inside the container |
 | `.env.example` with a placeholder, `.env` in `.gitignore` | keeps the Grafana admin password out of Git | the password has to be created on each host by hand |
-| Ports 3000, 9090, 9093 published on `0.0.0.0`, access through an SSH tunnel as the intended path | the UIs are reachable for the admin without more components | the ports are open on both VM networks; access from the admin side is not proven |
-| One check script in `tests/` that repeats the proven checks | the same checks can run again after every change | it needs a running stack on the host and was not run yet |
-| Alertmanager in the repo keeps only the `null` receiver and the grouping; the Slack route comes in the next release | no notification route that was never tested | the repo file differs from the host file that the evidence checked |
-| `--web.external-url` in `compose.yaml` kept as on the host | the file stays as it ran | the value is not documented further in this release |
-| Tags in SemVer with `v`, first tag `v0.1.0` | major 0 marks a lab | none in this release |
+| Ports 3000, 9090, 9093 and 8000 published on `0.0.0.0`, the UIs reached through an SSH tunnel over the jump host | the UIs and the app are reachable for the admin without more components | the ports are open on both VM networks; no filter in front of them is proven |
+| Alertmanager in the repo keeps only the `null` receiver and the grouping; notification routing comes in a later release | no notification route that was never tested | the repo file differs from the file on the host |
+| One check script in `tests/`, extended with the `shop-api` target and a `/metrics` check | the same checks can run again after every change | it needs a running stack on the host |
+| `--web.external-url` in `compose.yaml` kept as on the host | the file stays as it ran | the address is not one of the VM addresses; links in alerts are not tested |
+| Tags in SemVer with `v`, this release `v0.2.0` | new features, nothing removed: minor step; major 0 marks a lab | none in this release |
 | Lab IPs and the lab names stay in the docs | lab only, the addresses help to follow the network plan | the repo shows the lab address plan |
 
 ## Evidence
 
 - [docs/evidence/evidence-docker.md](docs/evidence/evidence-docker.md): Docker CE install, service, group, `hello-world`, versions
 - [docs/evidence/evidence-monitoring-stack.md](docs/evidence/evidence-monitoring-stack.md): pinned images, config checks, containers and ports, targets `up`, Grafana data source health
+- [docs/evidence/evidence-shop-api.md](docs/evidence/evidence-shop-api.md): image build, published port, endpoint answers, counters on `/metrics`, six containers, stack checks
+- [docs/evidence/evidence-red-metrics.md](docs/evidence/evidence-red-metrics.md): fifth scrape job, config check and reload, load generator traffic, rate by status and p95 latency per route
 
 ## Troubleshooting
 
-Known issues from the build and their fixes: [docs/troubleshooting/troubleshooting.md](docs/troubleshooting/troubleshooting.md).
+Known issues from the builds and their fixes: [docs/troubleshooting/troubleshooting.md](docs/troubleshooting/troubleshooting.md).
 
 ## Maturity and limitations
 
 This is a lab: one VM, one node, no high availability, configuration typed by hand.
 
-- The repo `alertmanager.yml` (shortened on purpose) was not checked with `amtool` during the build; the evidence output shows the host file with 1 inhibit rule and 2 receivers.
-- The host firewall state is unknown; the published ports listen on `0.0.0.0`.
-- No alert rules yet (`prometheus/rules/` is empty on the host), so no alert was fired and no notification was sent.
+- The content of `compose.yaml`, the app files and `prometheus.yml` was typed in an editor on the host; the repo files are copies of the host files after the build, with the comments cleaned up. The build log shows the commands and their results, not the file content.
+- The repo `alertmanager.yml` keeps only the `null` receiver on purpose and differs from the later file on the host; it was not checked with `amtool` during the builds.
+- The published ports (3000, 9090, 9093, 8000) listen on all interfaces without authentication. The host firewall state is unknown; reachability only through the lab VPN and SSH is a design statement, not tested from outside.
+- The access to the web UIs through SSH port forwarding is confirmed by the operator; the working forwarding command is not captured as command output.
+- The p95 latency values depend on the random slow share of `shop-api`; they show that the queries work and are no performance baseline.
+- No alert rules yet (`prometheus/rules/` does not exist), so no alert was fired and no notification was sent.
 - Data is stored in three named volumes; no restart or restore test was done.
-- Default route (via 10.71.1.1) and the container state about 25 hours later come only from a later read-only check, not from the build log.
 
-What production would add: TLS and authentication in front of the UIs instead of open ports, a firewall that allows the ports only from the admin network, tested backups of the volumes, alert rules with tested routing, and the checks in CI.
+What production would add: TLS and authentication in front of the UIs and the app instead of open ports, a firewall that allows the ports only from the admin network, tested backups of the volumes, alert rules with tested routing, and the checks in CI.
 
-Ideas for later (not built): a demo app with a database and its own metrics, RED, USE and database dashboards, a load generator, an SLO with burn-rate alerts and notification routing, rule tests, certificate expiry probing.
+Ideas for later (not built): a database behind `shop-api`, an in-flight requests gauge, a RED dashboard provisioned from Git, an SLO with burn-rate alerts and notification routing, a live alert demo, rule tests and more dashboards and exporters.
 
 ## Release
 
-Release `v0.1.0`: Uptime Garden, monitoring stack base. Changes: [CHANGELOG.md](CHANGELOG.md).
+Release `v0.2.0`: Uptime Garden: observability part 1. Changes: [CHANGELOG.md](CHANGELOG.md).

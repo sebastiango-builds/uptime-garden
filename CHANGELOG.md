@@ -2,6 +2,25 @@
 
 All notable changes of this repo. Versions follow SemVer with a `v` tag.
 
+## [0.2.0] Uptime Garden: observability part 1
+
+### Added
+
+- `monitoring/app/`: demo service `shop-api` (FastAPI, Python 3.13 slim image, pinned fastapi, uvicorn and prometheus-client, unprivileged user, one uvicorn process) with a product list, single products and orders; a configurable share of orders fails with 500 and a share of requests is slow.
+- RED metrics in `shop-api`: counter `http_requests_total` by method, route template and status, histogram `http_request_duration_seconds` by method and route, served on `/metrics`.
+- Load generator `loadgen` (3 workers, about 8 requests per second) from the same build context.
+- Services `shop-api` (image `shop-api:1.1.0`, port 8000) and `loadgen` (image `shop-loadgen:1.1.0`) in the Compose project `monitoring`, now six containers.
+- Prometheus scrape job `shop-api` (fifth job).
+- Evidence for `shop-api` and the RED metrics.
+
+### Changed
+
+- `tests/check-monitoring-stack.sh`: checks six containers, five targets including `shop-api`, and the `shop-api` health and `/metrics` counter.
+- Config comments: course references and the chat notification mention removed.
+- Docs: README, architecture overview, network plan (port 8000, SSH tunnel to the Prometheus UI) and troubleshooting updated for the new services.
+- `.gitignore`: Python cache files.
+- Docs of v0.1.0: the check script ran on the host and passed, the web UIs were opened through SSH port forwarding, the lab addresses are meant to be reachable only through VPN and SSH.
+
 ## [0.1.0] Uptime Garden, monitoring stack base
 
 ### Added
