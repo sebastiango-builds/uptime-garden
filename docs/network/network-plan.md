@@ -1,6 +1,6 @@
 # Network plan
 
-Lab addresses, kept in the repo on purpose (lab only). The 10.x addresses are private lab addresses that are reachable only through a VPN and SSH, which is why they are shared here. The address of the outer host is not shown as it really is.
+Lab addresses, kept in the repo on purpose (lab only). The 10.x addresses are private lab addresses that are reachable only through a VPN and SSH (lab design, not tested from outside), which is why they are shared here. The address of the outer host is not shown as it really is.
 
 ## VM interfaces
 
@@ -20,16 +20,23 @@ Host `uptimegarden-n` (Proxmox VMID 3107).
 | 3000/tcp | Grafana | yes, `0.0.0.0` and `[::]` | host and both VM networks (firewall unknown) |
 | 9090/tcp | Prometheus | yes, `0.0.0.0` and `[::]` | host and both VM networks (firewall unknown) |
 | 9093/tcp | Alertmanager | yes, `0.0.0.0` and `[::]` | host and both VM networks (firewall unknown) |
+| 8000/tcp | shop-api | yes, `0.0.0.0` and `[::]` | host and both VM networks (firewall unknown) |
 | 9100/tcp | node-exporter | no | only inside the Compose network (Prometheus) |
 
-Inside the Compose network the services reach each other by service name: Prometheus scrapes `alertmanager:9093`, `grafana:3000`, `node-exporter:9100` and itself on `localhost:9090`; Grafana queries `http://prometheus:9090`.
+`loadgen` publishes no port. Inside the Compose network the services reach each other by service name: Prometheus scrapes `shop-api:8000`, `alertmanager:9093`, `grafana:3000`, `node-exporter:9100` and itself on `localhost:9090`; `loadgen` sends its requests to `http://shop-api:8000`; Grafana queries `http://prometheus:9090`.
 
 ## Access path
 
-The path from the admin side is an SSH tunnel over the jump host 10.31.0.10 that forwards the local ports 3000, 9090 and 9093 to 10.31.0.7. Then the UIs open as `http://localhost:3000` (Grafana), `http://localhost:9090` (Prometheus) and `http://localhost:9093` (Alertmanager) on the admin machine.
+The web UIs are reached from the admin machine through an SSH tunnel over the jump host 10.31.0.10. The command runs on the admin machine, not in the VM, as one line (Prometheus on the local port 9095):
 
-Grafana, Prometheus and Alertmanager were opened successfully in the browser through SSH port forwarding (the lab runs nested in Proxmox). The first try of the tunnel command failed because of a typo (see [troubleshooting](../troubleshooting/troubleshooting.md)).
+```bash
+ssh -L 3000:10.31.0.7:3000 -L 9095:10.31.0.7:9090 -L 9093:10.31.0.7:9093 root@10.31.0.10
+```
+
+Then the UIs open as `http://localhost:3000` (Grafana), `http://localhost:9095` (Prometheus) and `http://localhost:9093` (Alertmanager). Add `-i` with your key file if the jump host needs it.
+
+Grafana, Prometheus and Alertmanager were opened successfully in the browser through SSH port forwarding (the lab runs nested in Proxmox); the RED queries were read this way. A first attempt failed because it was typed in the VM (see [troubleshooting](../troubleshooting/troubleshooting.md)).
 
 ## Firewall
 
-Unknown. The build log shows no firewall setup, and a later read-only check could not read the rules (no passwordless sudo). Nothing proves a filter in front of the published ports.
+Unknown. The build logs show no firewall setup, and a later read-only check could not read the rules (no passwordless sudo). Nothing proves a filter in front of the published ports.

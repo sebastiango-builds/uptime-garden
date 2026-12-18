@@ -1,6 +1,6 @@
 # Architecture overview
 
-Uptime Garden is a lab for observability. The goal is a monitoring stack that can later watch an application and alert on it; this first release builds the base of that stack on one VM.
+Uptime Garden is a lab for observability. The first release built the base of a monitoring stack on one VM; this release adds the thing to monitor: a small demo service with RED metrics and a load generator, so the stack watches a real signal. The whole lab is still one `compose.yaml` kept as code.
 
 ## Host
 
@@ -10,32 +10,53 @@ Uptime Garden is a lab for observability. The goal is a monitoring stack that ca
 
 ## Compose project
 
-The whole stack lives in one project folder (`~/monitoring` on the host, [monitoring/](../../monitoring/) in this repo) with a fixed layout:
+The whole lab lives in one project folder (`~/monitoring` on the host, [monitoring/](../../monitoring/) in this repo) with a fixed layout:
 
 | path | content | mounted as |
 |---|---|---|
-| `compose.yaml` | the four services, project name `monitoring` | - |
+| `compose.yaml` | the six services, project name `monitoring` | - |
+| `app/` | `main.py` (shop-api), `loadgen.py`, `requirements.txt`, `Dockerfile` | build context of `shop-api` and `loadgen` |
 | `prometheus/prometheus.yml` | scrape and alerting config | `/etc/prometheus` read-only |
 | `alertmanager/alertmanager.yml` | routing and receivers | `/etc/alertmanager` read-only |
 | `grafana/provisioning/datasources/prometheus.yml` | Prometheus data source | `/etc/grafana/provisioning` read-only |
-| `.env` (local only, not in Git) | Grafana admin password | read by Compose |
+| `.env` (local only, not in Git) | Grafana admin password, optional `SHOP_ERROR_RATE` | read by Compose |
 
 ## Containers
 
-| service | image (pinned) | published port | data |
+| service | image | published port | data |
 |---|---|---|---|
 | prometheus | `prom/prometheus:v3.13.5` | 9090 | volume `prometheus-data`, retention 15 days |
 | alertmanager | `prom/alertmanager:v0.33.1` | 9093 | volume `alertmanager-data` |
 | grafana | `grafana/grafana:13.1.0` | 3000 | volume `grafana-data` |
 | node-exporter | `prom/node-exporter:v1.11.1` | none (9100 inside the Compose network) | reads `/proc`, `/sys` and `/` of the host read-only, `pid: host` |
+| shop-api | `shop-api:1.1.0`, built from `app/` | 8000 | none |
+| loadgen | `shop-loadgen:1.1.0`, built from `app/` | none | none |
 
-All four use `restart: unless-stopped`. Grafana starts after Prometheus (`depends_on`). The containers use the default network of the Compose project (bridge 172.18.0.1/16 on the host); `compose.yaml` defines no own network. Evidence: [evidence-monitoring-stack.md](../evidence/evidence-monitoring-stack.md).
+All six use `restart: unless-stopped`. Grafana starts after Prometheus, `loadgen` after `shop-api` (`depends_on`, start order only, no readiness check). The containers use the default network of the Compose project; `compose.yaml` defines no own network. Evidence: [evidence-monitoring-stack.md](../evidence/evidence-monitoring-stack.md), [evidence-shop-api.md](../evidence/evidence-shop-api.md).
+
+## The demo service shop-api
+
+- Built from `app/Dockerfile` on `python:3.13-slim` with pinned fastapi 0.136.1, uvicorn 0.47.0 and prometheus-client 0.25.0. The dependencies are installed in their own layer, so a change of `main.py` does not reinstall them. The app runs as the unprivileged user `appuser` (uid 10001) in one uvicorn process on port 8000; one process because the default registry of prometheus-client counts per process.
+- Endpoints: `/` (service status), `GET /api/products` (20 products), `GET /api/products/{product_id}` (404 outside the IDs 1 to 20), `POST /api/orders` (201), `/healthz`, `/metrics`.
+- Simulated behaviour, set by environment variables in `compose.yaml`: `ERROR_RATE` is the share of orders that fail with 500 (default 0.02, can be set with `SHOP_ERROR_RATE` in `.env`), `SLOW_RATE` the share of requests that take 0.3 to 1.2 seconds (0.05). The other requests sleep a few milliseconds.
+- RED metrics, recorded in one middleware:
+  - counter `http_requests_total` with the labels `method`, `route`, `status` (rate and errors),
+  - histogram `http_request_duration_seconds` with the labels `method`, `route` and buckets from 5 ms to 5 s (duration).
+- The `route` label is the route template (for example `/api/products/{product_id}`), not the raw path, so every product ID does not create a new time series. `/metrics` and `/healthz` are not counted.
+
+## The load generator loadgen
+
+- Runs `loadgen.py` from the same image contents as `shop-api`, as its own container.
+- 3 worker threads, each sends one request and waits 0.3 seconds: about 8 requests per second in total. Mix: half product list, 30 percent single products (IDs 1 to 22, so some return 404), 20 percent orders.
+- It reaches `shop-api` by service name (`http://shop-api:8000`). It logs only failed requests and waits one second after a connection error.
 
 ## Data flow
 
 ```mermaid
 flowchart LR
-  P[Prometheus] -- scrape every 15s --> P
+  L[loadgen] -- about 8 requests/s --> S[shop-api]
+  P[Prometheus] -- scrape every 15s --> S
+  P -- scrape --> P
   P -- scrape --> A[Alertmanager]
   P -- scrape --> G[Grafana]
   P -- scrape --> N[node-exporter]
@@ -44,22 +65,23 @@ flowchart LR
   G -- data source, proxy access --> P
 ```
 
-- Prometheus scrapes four pools every 15 seconds: `prometheus` (itself), `alertmanager`, `grafana` and `node`. During the build all four reported `up` with no error.
-- Prometheus sends alerts to `alertmanager:9093` and loads rule files from `/etc/prometheus/rules/*.yml`. The `rules/` folder is empty on the host, so no alert rule exists yet; it is not in the repo.
-- Grafana gets its data source from the provisioning file: name `Prometheus`, uid `prometheus`, `access: proxy` (the Grafana server queries Prometheus), default data source, not editable in the UI, `timeInterval` 15s like the scrape interval. Its health check answered `OK` during the build.
+- Prometheus scrapes five pools every 15 seconds: `prometheus` (itself), `alertmanager`, `grafana`, `node` and `shop-api`. After the new job was added, all five reported `up` with no error.
+- The RED view comes from two queries: `sum by (status) (rate(http_requests_total[1m]))` for the rate by status, and `histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))` for the p95 latency per route. Evidence: [evidence-red-metrics.md](../evidence/evidence-red-metrics.md).
+- Prometheus sends alerts to `alertmanager:9093` and loads rule files from `/etc/prometheus/rules/*.yml`. The folder does not exist yet, so no alert rule exists.
+- Grafana gets its data source from the provisioning file: name `Prometheus`, uid `prometheus`, `access: proxy` (the Grafana server queries Prometheus), default data source, not editable in the UI, `timeInterval` 15s like the scrape interval. No dashboard is provisioned yet.
 - Grafana: admin user `admin`, password from `.env`, sign-up disabled.
 
 ## Alertmanager
 
-The repo file routes every alert to the receiver `null` and groups by `alertname` and `job` (group wait 30s, group interval 5m, repeat interval 4h). The host file has more (a Slack route and an inhibit rule; `amtool` reports 1 inhibit rule and 2 receivers); this release leaves the route out on purpose, it comes in the next release.
+The repo file routes every alert to the receiver `null` and groups by `alertname` and `job` (group wait 30s, group interval 5m, repeat interval 4h). The file on the host was changed later and has more; this release leaves notification routing out on purpose.
 
 ## Configuration as code and checks
 
-- The four config files are the state of the host, with the exception above.
-- Before start, every config is checked with the tool of its own pinned image: `promtool check config`, `amtool check-config`, and `docker compose config --quiet`. `compose.yaml` has 68 lines and no tabs.
-- [tests/check-monitoring-stack.sh](../../tests/check-monitoring-stack.sh) repeats these checks and the checks of the running stack. It was run on the host after the build and passed.
-- A read-only check about 25 hours later shows the same four containers with the same images and ports still running.
+- The config files and the app files are the state of the host after the build, with the comments cleaned up and the Alertmanager exception above.
+- Before start, every config is checked with the tool of its own pinned image: `promtool check config`, `amtool check-config`, and `docker compose config --quiet`. The Python files were checked with `py_compile` before the build.
+- A change of `prometheus.yml` is loaded without restart over `POST /-/reload` (`--web.enable-lifecycle`).
+- [tests/check-monitoring-stack.sh](../../tests/check-monitoring-stack.sh) repeats these checks and the checks of the running stack, including `shop-api`. A later read-only check of the running stack shows six containers running, five targets `up` and the counters on `/metrics`.
 
 ## Limits of this design
 
-Single VM, no high availability, no TLS in front of the UIs, firewall state unknown. The full list is in the README section [Maturity and limitations](../../README.md#maturity-and-limitations).
+Single VM, no high availability, app and monitoring on the same host, no TLS or authentication in front of the UIs and the app, firewall state unknown. The full list is in the README section [Maturity and limitations](../../README.md#maturity-and-limitations).
