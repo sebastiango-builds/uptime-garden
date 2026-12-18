@@ -1,0 +1,54 @@
+creator@uptimegarden-n:~/monitoring$ grep -c '' prometheus/prometheus.yml && docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" --entrypoint promtool prom/prometheus:v3.13.5 check config /etc/prometheus/prometheus.yml
+41
+Checking /etc/prometheus/prometheus.yml
+ SUCCESS: /etc/prometheus/prometheus.yml is valid prometheus config file syntax
+
+creator@uptimegarden-n:~/monitoring$ curl -s -X POST localhost:9090/-/reload && echo RELOADED
+RELOADED
+creator@uptimegarden-n:~/monitoring$ curl -s 'http://localhost:9090/api/v1/targets?state=active' | grep -oE '"(scrapePool|lastError|health)":"[^"]*"' | paste - - -
+"scrapePool":"alertmanager"	"lastError":""	"health":"up"
+"scrapePool":"grafana"	"lastError":""	"health":"up"
+"scrapePool":"node"	"lastError":""	"health":"up"
+"scrapePool":"prometheus"	"lastError":""	"health":"up"
+"scrapePool":"shop-api"	"lastError":""	"health":"up"
+
+# PromQL in the Prometheus web UI (over SSH port forwarding), results copied from the UI
+# query: sum by (status) (rate(http_requests_total[1m]))
+{status="200"}     5.977777777777777
+{status="404"}  0.1111111111111111
+{status="201"}  1.7333333333333332
+
+# query: histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))
+{route="/api/products/{product_id}"}    0.024853515625000003
+{route="/api/orders"}   0.24771739130434783
+{route="/api/products"} 0.08750000000000001
+### host
+uptimegarden-n
+2026-12-14 21:45:13 UTC
+
+### loadgen: no failed request after the start phase (loadgen logs only failures)
+loadgen started: 2026-12-14T20:01:05.362066279Z
+2026-12-14T20:01:05.821437470Z loadgen: 3 workers -> http://shop-api:8000
+2026-12-14T20:01:05.851723339Z request failed: <urlopen error [Errno 111] Connection refused>
+2026-12-14T20:01:05.851926954Z request failed: <urlopen error [Errno 111] Connection refused>
+2026-12-14T20:01:05.852090210Z request failed: <urlopen error [Errno 111] Connection refused>
+failed requests later than 10 s after the start: 0 (now: 2026-12-14T21:45:13Z)
+RESULT: PASS
+
+### query: sum by (status) (rate(http_requests_total[1m]))
+status:200, 5.955555555555555
+status:404, 0.2666666666666666
+status:201, 1.5555555555555554
+status:500, 0
+RESULT: PASS
+
+### total request rate (requests per second, whole number)
+total rate: 7.777777777777777
+RESULT: PASS
+
+### query: histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))
+route:/api/products/product_id, 0.5046296296296279
+route:/api/orders, 0.30892857142857166
+route:/api/products, 0.34999999999999953
+routes with p95: 3
+RESULT: PASS
