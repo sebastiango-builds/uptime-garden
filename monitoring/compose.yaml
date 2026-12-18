@@ -1,3 +1,4 @@
+# Monitoring stack (Prometheus, Alertmanager, Grafana, Node Exporter) and the demo service shop-api with its load generator.
 name: monitoring
 
 services:
@@ -8,8 +9,8 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=15d
-      - --web.enable-lifecycle
-      - --web.external-url=http://10.81.0.2:9090
+      - --web.enable-lifecycle          # allows config reload via HTTP POST /-/reload
+      - --web.external-url=http://10.81.0.2:9090   # used in links inside alerts
     volumes:
       - ./prometheus:/etc/prometheus:ro
       - prometheus-data:/prometheus
@@ -23,7 +24,7 @@ services:
     command:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
-      - --web.external-url=http://10.81.0.2:9093
+      - --web.external-url=http://10.81.0.2:9093   # used in links inside notifications
     volumes:
       - ./alertmanager:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager
@@ -60,7 +61,30 @@ services:
       - /:/rootfs:ro,rslave
     pid: host
     restart: unless-stopped
+    # No published port: only Prometheus (on the internal network) needs to reach it.
 
+  shop-api:
+    build: ./app                        # built from app/Dockerfile
+    image: shop-api:1.1.0               # name and tag for the built image
+    container_name: shop-api
+    environment:
+      ERROR_RATE: "${SHOP_ERROR_RATE:-0.02}"                # 2% of orders fail (override with SHOP_ERROR_RATE in .env)
+      SLOW_RATE: "0.05"                 # 5% of requests are slow
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  loadgen:
+    build: ./app                        # same image contents as shop-api
+    image: shop-loadgen:1.1.0
+    container_name: loadgen
+    command: ["python", "loadgen.py"]
+    environment:
+      TARGET: http://shop-api:8000
+      WORKERS: "3"                      # about 8 requests per second in total
+    depends_on:
+      - shop-api
+    restart: unless-stopped
 
 volumes:
   prometheus-data:
