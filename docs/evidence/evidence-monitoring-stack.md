@@ -44,5 +44,5 @@ Output file: [outputs/monitoring-stack-output.txt](outputs/monitoring-stack-outp
 - All checks run on the host itself (`localhost`). From the admin side, Grafana, Prometheus and Alertmanager were opened successfully in the browser through SSH port forwarding (the lab runs nested in Proxmox).
 - The host firewall state is unknown; the published ports listen on 0.0.0.0.
 - No restart test: the named volumes are configured, but the output does not show data surviving a restart.
-- No alert rules exist yet (`rules/` is empty) and no notification was sent; Alertmanager routing is not tested.
+- No alert rules exist yet (`rules/` does not exist yet) and no notification was sent; Alertmanager routing is not tested.
 - The check script `tests/check-monitoring-stack.sh` repeats these checks; it was run on the host after the build and passed.
