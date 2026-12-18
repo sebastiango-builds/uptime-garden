@@ -62,8 +62,8 @@ else
   pass "compose.yaml has no tabs"
 fi
 
-# 4. All four containers running
-for svc in prometheus alertmanager grafana node-exporter; do
+# 4. All six containers running
+for svc in prometheus alertmanager grafana node-exporter shop-api loadgen; do
   if docker compose -f "$COMPOSE" ps --status running --services | grep -qx "$svc"; then
     pass "container $svc running"
   else
@@ -71,22 +71,27 @@ for svc in prometheus alertmanager grafana node-exporter; do
   fi
 done
 
-# 5. Prometheus targets: four pools, all up
-TARGETS="$(curl -s 'http://localhost:9090/api/v1/targets?state=active' || true)"
+# 5. Prometheus targets: five pools including shop-api, all up
+TARGETS="$(curl -s --max-time 5 'http://localhost:9090/api/v1/targets?state=active' || true)"
 # grep finds nothing in the good case (no target down): '|| true' keeps pipefail from ending the script
 UP_COUNT="$({ printf '%s' "$TARGETS" | grep -oE '"health":"up"' || true; } | wc -l)"
 NOT_UP="$({ printf '%s' "$TARGETS" | grep -oE '"health":"(down|unknown)"' || true; } | wc -l)"
-if [ "$UP_COUNT" -eq 4 ] && [ "$NOT_UP" -eq 0 ]; then
-  pass "Prometheus targets: 4 up"
+if [ "$UP_COUNT" -eq 5 ] && [ "$NOT_UP" -eq 0 ]; then
+  pass "Prometheus targets: 5 up"
 else
-  fail "Prometheus targets: $UP_COUNT up, $NOT_UP not up (expected 4 up)"
+  fail "Prometheus targets: $UP_COUNT up, $NOT_UP not up (expected 5 up)"
+fi
+if printf '%s' "$TARGETS" | grep -q '"scrapePool":"shop-api"'; then
+  pass "Prometheus target pool shop-api present"
+else
+  fail "Prometheus target pool shop-api missing"
 fi
 
 # 6. Grafana data source health (password from .env, never printed)
 ENV_FILE="$MON_DIR/.env"
 if [ -r "$ENV_FILE" ]; then
-  GRAFANA_ADMIN_PASSWORD="$(grep -m1 '^GRAFANA_ADMIN_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)"
-  HEALTH="$(curl -s -u "admin:$GRAFANA_ADMIN_PASSWORD" http://localhost:3000/api/datasources/uid/prometheus/health || true)"
+  GRAFANA_ADMIN_PASSWORD="$(grep -m1 '^GRAFANA_ADMIN_PASSWORD=' "$ENV_FILE" | cut -d= -f2- || true)"
+  HEALTH="$(curl -s --max-time 5 -u "admin:$GRAFANA_ADMIN_PASSWORD" http://localhost:3000/api/datasources/uid/prometheus/health || true)"
   unset GRAFANA_ADMIN_PASSWORD
   if printf '%s' "$HEALTH" | grep -q '"status":"OK"'; then
     pass "Grafana data source prometheus: OK"
@@ -95,6 +100,21 @@ if [ -r "$ENV_FILE" ]; then
   fi
 else
   fail "Grafana data source: $ENV_FILE not readable"
+fi
+
+# 7. shop-api: health endpoint and RED counter on /metrics
+SHOP_HEALTH="$(curl -s --max-time 5 http://localhost:8000/healthz || true)"
+if printf '%s' "$SHOP_HEALTH" | grep -q '"status":"ok"'; then
+  pass "shop-api /healthz: ok"
+else
+  fail "shop-api /healthz: not ok"
+fi
+METRICS="$(curl -s --max-time 5 http://localhost:8000/metrics || true)"
+COUNTER_SERIES="$({ printf '%s\n' "$METRICS" | grep -E '^http_requests_total\{' || true; } | wc -l)"
+if [ "$COUNTER_SERIES" -ge 1 ]; then
+  pass "shop-api /metrics: $COUNTER_SERIES http_requests_total series"
+else
+  fail "shop-api /metrics: no http_requests_total series"
 fi
 
 if [ "$FAILED" -eq 0 ]; then echo "RESULT: PASS"; else echo "RESULT: FAIL"; fi

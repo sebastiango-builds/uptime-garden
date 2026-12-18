@@ -1,0 +1,70 @@
+creator@uptimegarden-n:~/monitoring$ docker compose build shop-api
+[+] build 1/1
+ ✔ Image shop-api:1.0.0 Built  13.2s
+creator@uptimegarden-n:~/monitoring$ docker compose up -d shop-api && sleep 5 && docker compose ps shop-api --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}'
+[+] up 1/1
+ ✔ Container shop-api Started  0.6s
+NAME       STATUS         PORTS
+shop-api   Up 5 seconds   0.0.0.0:8000->8000/tcp, [::]:8000->8000/tcp
+creator@uptimegarden-n:~/monitoring$ for p in / /api/products/3 /api/products/99; do curl -s -w ' -> %{http_code}\n' localhost:8000$p; done
+{"service":"shop-api","status":"ok"} -> 200
+{"id":3,"name":"product-3","price":9.5} -> 200
+{"detail":"product not found"} -> 404
+creator@uptimegarden-n:~/monitoring$ curl -s localhost:8000/metrics | grep -E '^http_request(s_total|_duration_seconds_count)'
+http_requests_total{method="GET",route="/",status="200"} 1.0
+http_requests_total{method="GET",route="/api/products/{product_id}",status="200"} 1.0
+http_requests_total{method="GET",route="/api/products/{product_id}",status="404"} 1.0
+http_request_duration_seconds_count{method="GET",route="/"} 1.0
+http_request_duration_seconds_count{method="GET",route="/api/products/{product_id}"} 2.0
+creator@uptimegarden-n:~/monitoring$ docker compose logs --tail 5 loadgen
+loadgen  | loadgen: 3 workers -> http://shop-api:8000
+loadgen  | request failed: <urlopen error [Errno 111] Connection refused>
+loadgen  | request failed: <urlopen error [Errno 111] Connection refused>
+loadgen  | request failed: <urlopen error [Errno 111] Connection refused>
+### host
+uptimegarden-n
+2026-12-14 21:39:51 UTC
+
+### six containers of the Compose project monitoring are running
+NAMES           IMAGE                        STATUS
+loadgen         shop-loadgen:1.1.0           Up 2 hours
+shop-api        shop-api:1.1.0               Up 2 hours
+grafana         grafana/grafana:13.1.0       Up 2 days
+prometheus      prom/prometheus:v3.13.5      Up 2 days
+alertmanager    prom/alertmanager:v0.33.1    Up 2 days
+node-exporter   prom/node-exporter:v1.11.1   Up 2 days
+running containers: 6
+RESULT: PASS
+
+### images shop-api:1.1.0 and shop-loadgen:1.1.0 are in use
+loadgen shop-loadgen:1.1.0
+shop-api shop-api:1.1.0
+RESULT: PASS
+
+### stack check: Prometheus and Alertmanager ready
+prometheus: Prometheus Server is Ready.
+alertmanager: OK
+RESULT: PASS
+
+### stack check: Grafana health
+"database": "ok"
+RESULT: PASS
+
+### stack check: five scrape pools up, shop-api included
+"scrapePool":"alertmanager"	"lastError":""	"health":"up"
+"scrapePool":"grafana"	"lastError":""	"health":"up"
+"scrapePool":"node"	"lastError":""	"health":"up"
+"scrapePool":"prometheus"	"lastError":""	"health":"up"
+"scrapePool":"shop-api"	"lastError":""	"health":"up"
+pools up: 5
+RESULT: PASS
+
+### stack check: shop-api healthz and /metrics counter
+healthz: {"status":"ok"}
+http_requests_total{method="GET",route="/api/products/{product_id}",status="200"} 12925.0
+http_requests_total{method="POST",route="/api/orders",status="201"} 9286.0
+http_requests_total{method="GET",route="/api/products",status="200"} 23383.0
+http_requests_total{method="POST",route="/api/orders",status="500"} 175.0
+http_requests_total{method="GET",route="/api/products/{product_id}",status="404"} 1271.0
+counter series: 5
+RESULT: PASS

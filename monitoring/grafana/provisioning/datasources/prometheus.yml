@@ -3,7 +3,7 @@ apiVersion: 1
 
 datasources:
   - name: Prometheus
-    uid: prometheus            # fixed ID so dashboards (Chapter 4) can refer to it
+    uid: prometheus            # fixed ID so dashboards can refer to it
     type: prometheus
     access: proxy              # the Grafana server queries Prometheus, not the browser
     url: http://prometheus:9090
