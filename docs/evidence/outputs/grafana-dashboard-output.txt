@@ -1,0 +1,56 @@
+### build: Grafana restart from ~/monitoring and provisioning log
+creator@uptimegarden-n:~/monitoring$ docker compose restart grafana
+creator@uptimegarden-n:~/monitoring$ docker logs grafana 2>&1 | grep -i "provision" | tail -n 8
+logger=provisioning.dashboard t=2026-12-16T12:19:00.921736631Z level=info msg="starting to provision dashboards"
+logger=provisioning.dashboard t=2026-12-16T12:19:01.069077117Z level=info msg="finished to provision dashboards"
+
+### build: Grafana search API (description line masked, the repo copy has a shorter description)
+creator@uptimegarden-n:~/monitoring$ curl -s -u "admin:$GPW" "http://localhost:3000/api/search?type=dash-db" | python3 -m json.tool
+[
+    {
+        "id": 2972434550738944,
+        "uid": "shop-red",
+        "orgId": 1,
+        "title": "shop-api RED",
+        "uri": "db/shop-api-red",
+        "url": "/d/shop-red/shop-api-red",
+        "slug": "",
+        "type": "dash-db",
+        "tags": [
+            "red",
+            "shop-api"
+        ],
+        "isStarred": false,
+        "description": <...>,
+        "folderId": 2972434102972416,
+        "folderUid": "eg7g3g4z2l62of",
+        "folderTitle": "Shop",
+        "folderUrl": "/dashboards/f/eg7g3g4z2l62of/shop",
+        "sortMeta": 0,
+        "isDeleted": false
+    }
+]
+
+=== evidence grafana-dashboard on uptimegarden-n at 2026-12-16T14:30:31Z ===
+### Grafana API: dashboard uid shop-red
+$ curl -s -m 10 -u admin:*** http://localhost:3000/api/dashboards/uid/shop-red   (admin password from <home>/monitoring/.env, not shown)
+"uid":"shop-red"
+"title":"shop-api RED"
+"folderTitle":"Shop"
+"provisioned":true
+panels (stat + timeseries): 10
+RESULT: PASS
+
+### Prometheus: panel queries return values
+$ curl -s -m 10 'http://localhost:9090/api/v1/query?query=<urlencoded>'   # panel: Request rate, query: sum(rate(http_requests_total{job="shop-api"}[5m]))
+"status":"success"
+"value":[1797431431.387,"7.940350877192982"]
+RESULT: PASS
+$ curl -s -m 10 'http://localhost:9090/api/v1/query?query=<urlencoded>'   # panel: Error ratio (5xx), query: (sum(rate(http_requests_total{job="shop-api",status=~"5.."}[5m])) or vector(0)) / sum(rate(http_requests_total{job="shop-api"}[5m]))
+"status":"success"
+"value":[1797431431.425,"0.004860804242156429"]
+RESULT: PASS
+$ curl -s -m 10 'http://localhost:9090/api/v1/query?query=<urlencoded>'   # panel: Latency p95, query: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="shop-api"}[5m])))
+"status":"success"
+"value":[1797431431.455,"0.32784090909090635"]
+RESULT: PASS

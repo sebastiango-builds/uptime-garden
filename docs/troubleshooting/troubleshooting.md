@@ -49,3 +49,19 @@ Symptom: the command fails because the option is not recognised.
 Cause: the option was typed with a long dash character instead of two hyphens.
 
 Fix: type `--tail` with two plain hyphens.
+
+## `docker compose restart grafana` says `no configuration file provided`
+
+Symptom: `docker compose restart grafana` in the home folder ends with `no configuration file provided: not found`.
+
+Cause: Compose looks for `compose.yaml` in the current folder; the project lives in `~/monitoring`.
+
+Fix: run the command from `~/monitoring` (or give the file with `-f ~/monitoring/compose.yaml`).
+
+## Grafana API answers 401 `Invalid username or password`
+
+Symptom: `curl -s -u "admin:$GPW" "http://localhost:3000/api/search?type=dash-db"` returns `"statusCode": 401`.
+
+Cause: the shell variable with the password was empty in that shell; it had been set in another terminal.
+
+Fix: read the password from `.env` in the same shell before the call, without printing it. The call then returns the dashboard list.

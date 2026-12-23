@@ -87,19 +87,30 @@ else
   fail "Prometheus target pool shop-api missing"
 fi
 
-# 6. Grafana data source health (password from .env, never printed)
+# 6. Grafana data source health and dashboard shop-red (password from .env, never printed)
 ENV_FILE="$MON_DIR/.env"
 if [ -r "$ENV_FILE" ]; then
   GRAFANA_ADMIN_PASSWORD="$(grep -m1 '^GRAFANA_ADMIN_PASSWORD=' "$ENV_FILE" | cut -d= -f2- || true)"
   HEALTH="$(curl -s --max-time 5 -u "admin:$GRAFANA_ADMIN_PASSWORD" http://localhost:3000/api/datasources/uid/prometheus/health || true)"
+  # dashboard shop-red: provisioned from the files, in folder Shop, 10 panels
+  DASH="$(curl -s --max-time 5 -u "admin:$GRAFANA_ADMIN_PASSWORD" http://localhost:3000/api/dashboards/uid/shop-red || true)"
   unset GRAFANA_ADMIN_PASSWORD
   if printf '%s' "$HEALTH" | grep -q '"status":"OK"'; then
     pass "Grafana data source prometheus: OK"
   else
     fail "Grafana data source prometheus: not OK"
   fi
+  PANELS="$({ printf '%s' "$DASH" | grep -oE '"type":"(stat|timeseries)"' || true; } | wc -l)"
+  if printf '%s' "$DASH" | grep -q '"uid":"shop-red"' \
+     && printf '%s' "$DASH" | grep -q '"folderTitle":"Shop"' \
+     && printf '%s' "$DASH" | grep -q '"provisioned":true' \
+     && [ "$PANELS" -eq 10 ]; then
+    pass "Grafana dashboard shop-red: provisioned, folder Shop, 10 panels"
+  else
+    fail "Grafana dashboard shop-red: missing or different ($PANELS panels)"
+  fi
 else
-  fail "Grafana data source: $ENV_FILE not readable"
+  fail "Grafana data source and dashboard: $ENV_FILE not readable"
 fi
 
 # 7. shop-api: health endpoint and RED counter on /metrics
