@@ -2,6 +2,20 @@
 
 All notable changes of this repo. Versions follow SemVer with a `v` tag.
 
+## [0.3.0] Uptime Garden: observability part 2
+
+### Added
+
+- `monitoring/grafana/provisioning/dashboards/dashboards.yml`: dashboard provider `shop-dashboards` (type file, folder `Shop`, deletion and UI edits disabled, folder re-read every 30 s).
+- `monitoring/grafana/provisioning/dashboards/shop-red.json`: Grafana dashboard `shop-api RED` (uid `shop-red`) with 10 panels for rate, errors and duration of `shop-api`, provisioned from the file at startup.
+- Evidence for the dashboard: provisioning log, Grafana API answers and panel queries with data.
+- Troubleshooting: Compose outside the project folder, the 401 answer of the Grafana API.
+
+### Changed
+
+- `tests/check-monitoring-stack.sh`: checks the dashboard `shop-red` through the Grafana API (provisioned, folder `Shop`, 10 panels).
+- Docs: README and architecture overview describe the dashboard provisioning.
+
 ## [0.2.0] Uptime Garden: observability part 1
 
 ### Added
