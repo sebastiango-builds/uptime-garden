@@ -1,0 +1,12 @@
+# Dashboard provider: Grafana loads every .json dashboard in this folder at startup.
+apiVersion: 1
+
+providers:
+  - name: shop-dashboards
+    folder: Shop                    # Grafana folder the dashboards appear in
+    type: file
+    disableDeletion: true           # can't delete them in the UI; the file is the source
+    allowUiUpdates: false           # edits must be made in the JSON file
+    updateIntervalSeconds: 30       # re-read the folder every 30 s
+    options:
+      path: /etc/grafana/provisioning/dashboards
