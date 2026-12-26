@@ -2,6 +2,23 @@
 
 All notable changes of this repo. Versions follow SemVer with a `v` tag.
 
+## [0.4.0] Uptime Garden: observability part 3
+
+### Added
+
+- `monitoring/prometheus/rules/slo-shop-api.yml`: SLO for `shop-api` (99.5 % of the requests without a 5xx over 30 days) with 6 recording rules for the 5xx ratio and 3 multi-window burn-rate alerts (fast 14.4x, medium 6x, slow 3x).
+- Compose secret `slack_webhook_url` for Alertmanager; the file lives only on the host in `monitoring/secrets/`, which is ignored by Git.
+- Evidence for the SLO alerts and the Slack notification from a live demo with an error burst, with three screenshots in `docs/images/`.
+- Troubleshooting: ticket alert without a Slack message, Slack counter at 0 right after a test alert.
+
+### Changed
+
+- `monitoring/alertmanager/alertmanager.yml`: SLO alerts go to Slack, every other alert to the `null` receiver; a `page` alert holds back the `ticket` alert of the same SLO. The file is now the one from the host.
+- `monitoring/prometheus/prometheus.yml`: comment about the rules folder corrected.
+- `tests/check-monitoring-stack.sh`: also checks the rule file, the 9 loaded rules, the route to Slack and the secret inside the container (20 checks).
+- Docs: README, architecture overview, network plan and the monitoring-stack evidence describe the alert path; kernel version updated.
+- `.gitattributes`: PNG files are binary.
+
 ## [0.3.0] Uptime Garden: observability part 2
 
 ### Added
