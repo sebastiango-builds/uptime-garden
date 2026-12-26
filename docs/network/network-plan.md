@@ -23,7 +23,13 @@ Host `uptimegarden-n` (Proxmox VMID 3107).
 | 8000/tcp | shop-api | yes, `0.0.0.0` and `[::]` | host and both VM networks (firewall unknown) |
 | 9100/tcp | node-exporter | no | only inside the Compose network (Prometheus) |
 
-`loadgen` publishes no port. Inside the Compose network the services reach each other by service name: Prometheus scrapes `shop-api:8000`, `alertmanager:9093`, `grafana:3000`, `node-exporter:9100` and itself on `localhost:9090`; `loadgen` sends its requests to `http://shop-api:8000`; Grafana queries `http://prometheus:9090`.
+`loadgen` publishes no port. In this release no port was added. Inside the Compose network the services reach each other by service name: Prometheus scrapes `shop-api:8000`, `alertmanager:9093`, `grafana:3000`, `node-exporter:9100` and itself on `localhost:9090`; `loadgen` sends its requests to `http://shop-api:8000`; Grafana queries `http://prometheus:9090`.
+
+## Outgoing connection
+
+Alertmanager opens a connection to Slack (incoming webhook) when an SLO alert starts or ends. The URL is a secret and is only in the file `monitoring/secrets/slack_webhook_url` on the host. Alertmanager counted 7 notifications (2 tests before the error burst, 5 for the burn-rate alerts) and no failed one (see [evidence-slack-notification.md](../evidence/evidence-slack-notification.md)). No connection from Slack to the VM is needed.
+
+`--web.external-url` in `compose.yaml` uses 10.81.0.2, which is not an address of this VM. It is used for the links in alerts and messages; these links were not tested.
 
 ## Access path
 
