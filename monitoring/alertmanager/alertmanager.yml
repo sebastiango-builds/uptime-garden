@@ -1,11 +1,33 @@
 # Alertmanager configuration: how alerts are grouped and where they are sent.
-# In this release every alert goes to the "null" receiver (dropped); routing SLO alerts to a chat channel comes in a later release.
+# SLO alerts go to Slack; anything else goes to the "null" receiver (dropped).
 route:
   receiver: "null"
   group_by: ["alertname", "job"]  # alerts with the same name and job go in one notification
   group_wait: 30s                 # wait before the first notification of a new group
   group_interval: 5m              # wait before notifying about new alerts in a group
   repeat_interval: 4h             # resend a still-firing alert this often
+  routes:
+    - matchers: ['slo="shop-api-availability"']
+      receiver: slack-alerts
+
+# While a "page" alert fires for an SLO, hold back the "ticket" alert for the same SLO.
+inhibit_rules:
+  - source_matchers: ['severity="page"']
+    target_matchers: ['severity="ticket"']
+    equal: ["slo"]
 
 receivers:
   - name: "null"
+
+  - name: slack-alerts
+    slack_configs:
+      # The webhook URL is a secret: read from a file, never written in this config.
+      - api_url_file: /run/secrets/slack_webhook_url
+        send_resolved: true       # also post when the alert is over
+        title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+        text: |-
+          {{ range .Alerts -}}
+          *{{ .Annotations.summary }}*
+          {{ .Annotations.description }}
+          severity: `{{ .Labels.severity }}`   slo: `{{ .Labels.slo }}`
+          {{ end }}
