@@ -1,5 +1,7 @@
 # Local secrets: the Grafana admin password lives only in monitoring/.env
 .env
+# The Slack webhook URL lives only in monitoring/secrets/
+monitoring/secrets/
 
 # Python cache files (py_compile on the host creates them)
 __pycache__/

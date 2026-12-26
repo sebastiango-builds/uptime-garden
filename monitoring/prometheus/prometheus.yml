@@ -9,7 +9,7 @@ alerting:
     - static_configs:
         - targets: ["alertmanager:9093"]
 
-# Alert and recording rules (none yet; the folder does not exist in this release).
+# Alert and recording rules: the SLO rules of shop-api.
 rule_files:
   - /etc/prometheus/rules/*.yml
 

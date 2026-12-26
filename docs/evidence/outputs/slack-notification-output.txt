@@ -1,0 +1,82 @@
+### build: webhook file, permissions (size only, sudo prompt omitted)
+creator@uptimegarden-n:~$ wc -c < ~/monitoring/secrets/slack_webhook_url
+81
+creator@uptimegarden-n:~$ ls -l ~/monitoring/secrets/
+total 4
+-rw------- 1 creator creator 81 Dec 25 17:11 slack_webhook_url
+creator@uptimegarden-n:~/monitoring$ sudo chgrp 65534 secrets/slack_webhook_url && chmod 640 secrets/slack_webhook_url
+ls -ln secrets/
+total 4
+-rw-r----- 1 1001 65534 81 Dec 25 17:11 slack_webhook_url
+
+### build: Alertmanager config check
+creator@uptimegarden-n:~/monitoring$ docker exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml
+Checking '/etc/alertmanager/alertmanager.yml'  SUCCESS
+Found:
+ - global config
+ - route
+ - 1 inhibit rules
+ - 2 receivers
+ - 0 templates
+
+### build: Compose check, start and secret inside the container (progress frames omitted)
+creator@uptimegarden-n:~/monitoring$ docker compose config --quiet && echo COMPOSE_OK
+COMPOSE_OK
+creator@uptimegarden-n:~/monitoring$ docker compose up -d
+[progress frames omitted]
+[+] up 6/6
+ ✔ Container loadgen       Running  0.0s
+ ✔ Container prometheus    Running  0.0s
+ ✔ Container grafana       Running  0.0s
+ ✔ Container node-exporter Running  0.0s
+ ✔ Container shop-api      Running  0.0s
+ ✔ Container alertmanager  Started  1.0s
+creator@uptimegarden-n:~/monitoring$ docker exec alertmanager wc -c /run/secrets/slack_webhook_url
+81 /run/secrets/slack_webhook_url
+
+### build: manual test alert, Slack counters right after it (nothing sent yet)
+AM="docker exec alertmanager amtool --alertmanager.url=http://localhost:9093"
+$AM alert add SlackTest slo=shop-api-availability severity=ticket --annotation=summary=Test-from-Step-5.10
+docker logs alertmanager 2>&1 | grep -iE "notify|slack" | tail -n 5
+curl -s http://localhost:9093/metrics | grep -E '^alertmanager_notifications(_failed)?_total\{.*slack'
+alertmanager_notifications_failed_total{integration="slack",reason="clientError"} 0
+alertmanager_notifications_failed_total{integration="slack",reason="contextCanceled"} 0
+alertmanager_notifications_failed_total{integration="slack",reason="contextDeadlineExceeded"} 0
+alertmanager_notifications_failed_total{integration="slack",reason="other"} 0
+alertmanager_notifications_failed_total{integration="slack",reason="serverError"} 0
+alertmanager_notifications_total{integration="slack"} 0
+
+### build: slow alert suppressed while the page alerts are active
+creator@uptimegarden-n:~/monitoring$ $AM alert query
+Alertname                     Starts At                Summary                                            State
+ShopApiErrorBudgetBurnFast    2026-12-25 17:56:35 UTC  shop-api is burning its error budget fast (14.4x)  active
+ShopApiErrorBudgetBurnMedium  2026-12-25 18:04:20 UTC  shop-api is burning its error budget (6x)          active
+creator@uptimegarden-n:~/monitoring$ $AM alert query --inhibited
+Alertname                   Starts At                Summary                                           State
+ShopApiErrorBudgetBurnSlow  2026-12-25 17:58:50 UTC  shop-api is slowly burning its error budget (3x)  suppressed
+
+=== evidence slack-notification on uptimegarden-n at 2026-12-25T20:05:58Z ===
+
+### CL-14 route decision of the loaded config file
+amtool config routes test slo=shop-api-availability: receiver slack-alerts (expected slack-alerts)
+RESULT: PASS
+amtool config routes test alertname=SomeOtherAlert: receiver null (expected null)
+RESULT: PASS
+
+### CL-17, CL-18, CL-19, CL-32 Slack notifications counted by Alertmanager, stored in Prometheus
+query: alertmanager_notifications_total{integration="slack"}, 2026-12-25T17:00:00Z to 2026-12-25T20:05:58Z, step 15 s
+2026-12-25 17:00:00 UTC counter 0
+2026-12-25 17:31:15 UTC counter 1
+2026-12-25 17:36:15 UTC counter 2
+2026-12-25 17:57:15 UTC counter 3
+2026-12-25 18:05:00 UTC counter 4
+2026-12-25 18:57:15 UTC counter 5
+2026-12-25 19:19:30 UTC counter 6
+2026-12-25 19:20:00 UTC counter 7
+notifications counted in the range: 7
+RESULT: PASS
+
+### CL-17 failed Slack notifications
+query: alertmanager_notifications_failed_total{integration="slack"}, same range
+samples: 744 highest value: 0
+RESULT: PASS

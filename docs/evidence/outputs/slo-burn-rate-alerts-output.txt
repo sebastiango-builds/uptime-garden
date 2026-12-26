@@ -1,0 +1,121 @@
+### build: rule file, syntax check and reload
+creator@uptimegarden-n:~/monitoring$ wc -l prometheus/rules/slo-shop-api.yml
+59 prometheus/rules/slo-shop-api.yml
+creator@uptimegarden-n:~/monitoring$ docker exec prometheus promtool check rules /etc/prometheus/rules/slo-shop-api.yml
+Checking /etc/prometheus/rules/slo-shop-api.yml
+  SUCCESS: 9 rules found
+
+creator@uptimegarden-n:~/monitoring$ curl -s -X POST http://localhost:9090/-/reload && echo RELOAD_OK
+RELOAD_OK
+
+### build: loaded rules and their health
+creator@uptimegarden-n:~/monitoring$ curl -s http://localhost:9090/api/v1/rules | python3 -m json.tool | grep -E '"(name|health|state)"'
+                "name": "slo-shop-api-alerts",
+                        "state": "inactive",
+                        "name": "ShopApiErrorBudgetBurnFast",
+                        "health": "ok",
+                        "state": "inactive",
+                        "name": "ShopApiErrorBudgetBurnMedium",
+                        "health": "ok",
+                        "state": "inactive",
+                        "name": "ShopApiErrorBudgetBurnSlow",
+                        "health": "ok",
+                "name": "slo-shop-api-recording",
+                        "name": "shop_api:http_error_ratio:rate5m",
+                        "health": "ok",
+                        "name": "shop_api:http_error_ratio:rate30m",
+                        "health": "ok",
+                        "name": "shop_api:http_error_ratio:rate1h",
+                        "health": "ok",
+                        "name": "shop_api:http_error_ratio:rate2h",
+                        "health": "ok",
+                        "name": "shop_api:http_error_ratio:rate6h",
+                        "health": "ok",
+                        "name": "shop_api:http_error_ratio:rate1d",
+                        "health": "ok",
+
+### build: error burst, share of failing orders set to 1.0 (progress frames omitted)
+SHOP_ERROR_RATE=1.0 docker compose up -d shop-api
+docker exec shop-api printenv ERROR_RATE
+[progress frames omitted]
+[+] up 1/1
+ ✔ Container shop-api Started  1.5s
+1.0
+
+### build: first alert pending (damaged terminal prompt restored)
+creator@uptimegarden-n:~/monitoring$ curl -s http://localhost:9090/api/v1/alerts | python3 -m json.tool | grep -E '"(alertname|severity|state|activeAt|value)"'
+                    "alertname": "ShopApiErrorBudgetBurnSlow",
+                    "severity": "ticket",
+                "state": "pending",
+                "activeAt": "2026-12-25T17:43:50.755579737Z",
+                "value": "1.510682343673488e-02"
+
+### build: fast and medium alert active, slow alert suppressed
+creator@uptimegarden-n:~/monitoring$ docker exec shop-api printenv ERROR_RATE
+1.0
+creator@uptimegarden-n:~/monitoring$ $AM alert query
+Alertname                     Starts At                Summary                                            State
+ShopApiErrorBudgetBurnFast    2026-12-25 17:56:35 UTC  shop-api is burning its error budget fast (14.4x)  active
+ShopApiErrorBudgetBurnMedium  2026-12-25 18:04:20 UTC  shop-api is burning its error budget (6x)          active
+creator@uptimegarden-n:~/monitoring$ $AM alert query --inhibited
+Alertname                   Starts At                Summary                                           State
+ShopApiErrorBudgetBurnSlow  2026-12-25 17:58:50 UTC  shop-api is slowly burning its error budget (3x)  suppressed
+
+### build: error rate back to the default, fast alert no longer active
+creator@uptimegarden-n:~/monitoring$ docker compose up -d shop-api
+[progress frames omitted]
+[+] up 1/1
+ ✔ Container shop-api Started  1.2s
+creator@uptimegarden-n:~/monitoring$ docker exec shop-api printenv ERROR_RATE
+0.02
+creator@uptimegarden-n:~/monitoring$ $AM alert query
+$AM alert query --inhibited
+Alertname                     Starts At                Summary                                    State
+ShopApiErrorBudgetBurnMedium  2026-12-25 18:04:20 UTC  shop-api is burning its error budget (6x)  active
+Alertname                   Starts At                Summary                                           State
+ShopApiErrorBudgetBurnSlow  2026-12-25 17:58:50 UTC  shop-api is slowly burning its error budget (3x)  suppressed
+
+=== evidence slo-burn-rate-alerts on uptimegarden-n at 2026-12-25T20:06:09Z ===
+range of all queries: 2026-12-25T17:00:00Z to 2026-12-25T20:06:09Z, step 15 s
+
+### CL-10 start times of the shop-api process (a new start = the error rate was changed)
+query: process_start_time_seconds{job="shop-api"}
+shop-api started: 2026-12-25 14:45:37 UTC
+shop-api started: 2026-12-25 17:33:40 UTC
+shop-api started: 2026-12-25 18:52:49 UTC
+RESULT: INFO
+
+### CL-08 share of failed requests during the burst
+query: shop_api:http_error_ratio:rate5m
+17:21:30 UTC ratio 0.0035
+17:31:30 UTC ratio 0.0044
+17:41:30 UTC ratio 0.2067
+17:51:30 UTC ratio 0.2061
+18:01:30 UTC ratio 0.2007
+18:11:30 UTC ratio 0.1956
+18:21:30 UTC ratio 0.2119
+18:31:30 UTC ratio 0.1952
+18:41:30 UTC ratio 0.1961
+18:51:30 UTC ratio 0.1953
+19:01:30 UTC ratio 0.0058
+19:11:30 UTC ratio 0.0026
+19:21:30 UTC ratio 0.0035
+19:31:30 UTC ratio 0.0062
+19:41:30 UTC ratio 0.0048
+19:51:30 UTC ratio 0.0018
+20:01:30 UTC ratio 0.0031
+samples at 0.15 or more: 309 first 17:37:15 UTC last 18:54:15 UTC
+mean of these samples: 0.2011, highest: 0.2195
+RESULT: PASS
+
+### CL-12 and CL-13 first and last firing sample of each alert
+query: ALERTS{slo="shop-api-availability",alertstate="firing"}
+Fast first 2026-12-25 17:56:45 UTC last 2026-12-25 18:56:00 UTC interruptions 0
+Fast ended
+RESULT: PASS
+Medium first 2026-12-25 18:04:30 UTC last 2026-12-25 19:18:45 UTC interruptions 0
+Medium ended
+RESULT: PASS
+Slow first 2026-12-25 17:59:00 UTC last 2026-12-25 20:06:00 UTC interruptions 0
+Slow still fires now, no end yet
+RESULT: INFO

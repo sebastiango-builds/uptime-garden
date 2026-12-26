@@ -32,7 +32,25 @@ Symptom: Compose refuses to start the project because the service `alertmanager`
 
 Cause: the `alertmanager` service in `compose.yaml` had a reference to a secret without a matching top-level `secrets:` entry.
 
-Fix: remove the reference from `compose.yaml`. The file in this repo has no `secrets:`; notification routing comes in a later release.
+Fix: define the secret at the top level of `compose.yaml` (`secrets:` with `slack_webhook_url` and its `file:`) and create the file on the host. The file in this repo has both entries. In an earlier release, without notifications, the reference was removed instead.
+
+The container must be able to read the file: with mode 640 and group 65534 it can. Check it without printing the URL: `docker exec alertmanager wc -c /run/secrets/slack_webhook_url` shows the size of the file.
+
+## A ticket alert fires, but Slack gets no message
+
+Symptom: Prometheus shows `ShopApiErrorBudgetBurnSlow` as firing, but there is no message in Slack.
+
+Cause: a `page` alert of the same SLO fires too, and the inhibit rule in `alertmanager.yml` holds back the `ticket` alert. This is the design, not an error.
+
+Fix: none needed. `amtool alert query --inhibited` lists the alert with the state `suppressed`. The message comes when the last `page` alert is over (see [evidence-slack-notification.md](../evidence/evidence-slack-notification.md)).
+
+## The Slack counter is still 0 right after a test alert
+
+Symptom: after `amtool alert add` the counter `alertmanager_notifications_total{integration="slack"}` is still 0.
+
+Cause: `group_wait` is 30 seconds; Alertmanager waits this long before the first message of a new group.
+
+Fix: wait and read the counter again. In the lab build it went to 1 later without a change.
 
 ## `loadgen` logs `Connection refused` right after the start
 

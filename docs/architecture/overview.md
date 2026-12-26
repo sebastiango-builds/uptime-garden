@@ -1,10 +1,10 @@
 # Architecture overview
 
-Uptime Garden is a lab for observability. The first release built the base of a monitoring stack on one VM, the second added the thing to monitor: a small demo service with RED metrics and a load generator. This release adds the first Grafana dashboard, provisioned from files in Git instead of clicks. The whole lab is still one `compose.yaml` kept as code.
+Uptime Garden is a lab for observability. The first release built the base of a monitoring stack on one VM, the second added the thing to monitor: a small demo service with RED metrics and a load generator. The third added a Grafana dashboard, provisioned from files in Git instead of clicks. This release closes the chain from a metric to an objective, to an alert, to a message in Slack. The whole lab is still one `compose.yaml` kept as code.
 
 ## Host
 
-- One Debian 13 (trixie) VM `uptimegarden-n`, KVM guest, kernel 6.12.121+deb13-cloud-amd64.
+- One Debian 13 (trixie) VM `uptimegarden-n`, KVM guest, kernel 6.12.122+deb13-cloud-amd64.
 - Two NICs in two lab networks (eth0 10.31.0.7/24, eth1 10.71.1.7/24). Details: [network plan](../network/network-plan.md).
 - Docker CE 29.10.2 with the Compose plugin v5.8.1 (containerd v2.4.3, buildx v0.39.1), installed from the official Docker apt repository with a signed keyring. The work user `creator` is in the `docker` group. Evidence: [evidence-docker.md](../evidence/evidence-docker.md).
 
@@ -17,9 +17,11 @@ The whole lab lives in one project folder (`~/monitoring` on the host, [monitori
 | `compose.yaml` | the six services, project name `monitoring` | - |
 | `app/` | `main.py` (shop-api), `loadgen.py`, `requirements.txt`, `Dockerfile` | build context of `shop-api` and `loadgen` |
 | `prometheus/prometheus.yml` | scrape and alerting config | `/etc/prometheus` read-only |
-| `alertmanager/alertmanager.yml` | routing and receivers | `/etc/alertmanager` read-only |
+| `prometheus/rules/slo-shop-api.yml` | SLO recording rules and burn-rate alerts | `/etc/prometheus` read-only (same mount) |
+| `alertmanager/alertmanager.yml` | routing, inhibition and receivers | `/etc/alertmanager` read-only |
 | `grafana/provisioning/datasources/prometheus.yml` | Prometheus data source | `/etc/grafana/provisioning` read-only |
 | `grafana/provisioning/dashboards/` | dashboard provider `dashboards.yml` and the RED dashboard `shop-red.json` | `/etc/grafana/provisioning` read-only (same mount) |
+| `secrets/slack_webhook_url` (local only, not in Git) | Slack webhook URL | Compose secret, `/run/secrets/slack_webhook_url` in the Alertmanager container |
 | `.env` (local only, not in Git) | Grafana admin password, optional `SHOP_ERROR_RATE` | read by Compose |
 
 ## Containers
@@ -62,21 +64,23 @@ flowchart LR
   P -- scrape --> G[Grafana]
   P -- scrape --> N[node-exporter]
   P -- alerts --> A
-  A -- all alerts --> X["receiver null (dropped)"]
+  R[SLO rule file] -- evaluated every 15s --> P
+  A -- SLO alerts --> K[Slack]
+  A -- other alerts --> X["receiver null (dropped)"]
   G -- data source, proxy access --> P
   F[dashboard files] -- provisioned at startup, re-read every 30s --> G
 ```
 
 - Prometheus scrapes five pools every 15 seconds: `prometheus` (itself), `alertmanager`, `grafana`, `node` and `shop-api`. After the new job was added, all five reported `up` with no error.
 - The RED view comes from two queries: `sum by (status) (rate(http_requests_total[1m]))` for the rate by status, and `histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))` for the p95 latency per route. Evidence: [evidence-red-metrics.md](../evidence/evidence-red-metrics.md).
-- Prometheus sends alerts to `alertmanager:9093` and loads rule files from `/etc/prometheus/rules/*.yml`. The folder does not exist yet, so no alert rule exists.
+- Prometheus loads the rule files from `/etc/prometheus/rules/*.yml`, evaluates them every 15 seconds and sends firing alerts to `alertmanager:9093` (next sections).
 - Grafana gets its data source from the provisioning file: name `Prometheus`, uid `prometheus`, `access: proxy` (the Grafana server queries Prometheus), default data source, not editable in the UI, `timeInterval` 15s like the scrape interval. The RED dashboard is provisioned from files too (next section).
 - Grafana: admin user `admin`, password from `.env`, sign-up disabled.
 
 ## Grafana dashboard provisioning
 
 - The provider [dashboards.yml](../../monitoring/grafana/provisioning/dashboards/dashboards.yml) defines one provider `shop-dashboards` of type `file`: Grafana loads every dashboard JSON in `/etc/grafana/provisioning/dashboards` into the folder `Shop` and re-reads the folder every 30 seconds. `disableDeletion: true` and `allowUiUpdates: false` keep the file as the only source: the dashboard cannot be deleted or saved in the UI.
-- No change to `compose.yaml` was needed: the whole `grafana/provisioning` folder is mounted read-only into Grafana since the first release.
+- The dashboard needs no entry in `compose.yaml`: the whole `grafana/provisioning` folder is mounted read-only into Grafana since the first release.
 - The dashboard [shop-red.json](../../monitoring/grafana/provisioning/dashboards/shop-red.json): uid `shop-red`, title `shop-api RED`, tags `red` and `shop-api`, refresh 30 s, time range the last hour, data source uid `prometheus` (the provisioned data source).
 - 10 panels on the `shop-api` metrics of job `shop-api`:
   - 4 stats: request rate, 5xx error ratio, p95 latency, p99 latency,
@@ -84,16 +88,33 @@ flowchart LR
 - Rate and errors use `rate(http_requests_total[$__rate_interval])`, the error ratio counts only 5xx (4xx are client errors) and shows 0 when there is no error. Duration uses `histogram_quantile()` on `http_request_duration_seconds_bucket`.
 - During the build Grafana was restarted with `docker compose restart grafana` from `~/monitoring`; its log shows the provisioning run, and the Grafana API returns the dashboard in the folder `Shop`. Evidence: [evidence-grafana-dashboard.md](../evidence/evidence-grafana-dashboard.md).
 
-## Alertmanager
+## SLO and burn-rate alerts
 
-The repo file routes every alert to the receiver `null` and groups by `alertname` and `job` (group wait 30s, group interval 5m, repeat interval 4h). The file on the host was changed later and has more; this release leaves notification routing out on purpose.
+- Objective: 99.5 % of the requests to `shop-api` succeed (no 5xx) over 30 days. The error budget is 0.5 %. Burn rate 1 uses up the budget in exactly 30 days.
+- The rule file [slo-shop-api.yml](../../monitoring/prometheus/rules/slo-shop-api.yml) has two groups: 6 recording rules for the 5xx ratio over 5m, 30m, 1h, 2h, 6h and 1d, and 3 alerts on these ratios.
+- Every alert needs a long and a short window above the same burn rate. The long window shows that it matters, the short one that it still happens.
+
+| alert | burn rate | threshold (5xx ratio) | windows | for | severity |
+|---|---|---|---|---|---|
+| `ShopApiErrorBudgetBurnFast` | 14.4x | 7.2 % | 1h and 5m | 2m | page |
+| `ShopApiErrorBudgetBurnMedium` | 6x | 3 % | 6h and 30m | 5m | page |
+| `ShopApiErrorBudgetBurnSlow` | 3x | 1.5 % | 1d and 2h | 15m | ticket |
+
+- In the live demo all orders failed for about 79 minutes, which is about 20 % of all requests. All three alerts fired, the fast one about 23 minutes after the start. Evidence: [evidence-slo-burn-rate-alerts.md](../evidence/evidence-slo-burn-rate-alerts.md).
+
+## Alertmanager and Slack
+
+- Alerts with the label `slo="shop-api-availability"` go to the receiver `slack-alerts`, every other alert to the receiver `null` (dropped). Alerts are grouped by `alertname` and `job` (group wait 30s, group interval 5m, repeat interval 4h).
+- Inhibition: while a `page` alert fires, the `ticket` alert of the same SLO is held back. In the demo Slack got the slow alert only when the medium alert was over.
+- Slack also gets a message when an alert is resolved (`send_resolved: true`). The message has the status, the alert name, summary, description, severity and SLO.
+- The webhook URL is a Compose secret. The file on the host has mode 640 and group 65534, so the container can read it; `alertmanager.yml` only names the path. Evidence: [evidence-slack-notification.md](../evidence/evidence-slack-notification.md).
 
 ## Configuration as code and checks
 
-- The config files and the app files are the state of the host after the build, with the comments cleaned up and the Alertmanager exception above.
-- Before start, every config is checked with the tool of its own pinned image: `promtool check config`, `amtool check-config`, and `docker compose config --quiet`. The Python files were checked with `py_compile` before the build.
-- A change of `prometheus.yml` is loaded without restart over `POST /-/reload` (`--web.enable-lifecycle`).
-- [tests/check-monitoring-stack.sh](../../tests/check-monitoring-stack.sh) repeats these checks and the checks of the running stack, including `shop-api` and the dashboard `shop-red` (provisioned, folder `Shop`, 10 panels). A later read-only check of the running stack shows six containers running, five targets `up` and the counters on `/metrics`; the script, run on the host on 2026-12-16, passed all 16 checks including the dashboard check.
+- The config files and the app files are the state of the host after the build; in some of them comments and blank lines were cleaned up.
+- Before start or reload, every config is checked with the tool of its own pinned image: `promtool check config`, `promtool check rules`, `amtool check-config`, and `docker compose config --quiet`. The Python files were checked with `py_compile` before the build.
+- A change of `prometheus.yml` or of the rules is loaded without restart over `POST /-/reload` (`--web.enable-lifecycle`).
+- [tests/check-monitoring-stack.sh](../../tests/check-monitoring-stack.sh) repeats these checks and the checks of the running stack, including `shop-api`, the dashboard `shop-red` (provisioned, folder `Shop`, 10 panels), the 9 loaded SLO rules, the route to Slack and the secret in the container. Run on the host on 2026-12-25, it passed all 20 checks.
 
 ## Limits of this design
 

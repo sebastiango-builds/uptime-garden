@@ -128,5 +128,35 @@ else
   fail "shop-api /metrics: no http_requests_total series"
 fi
 
+# 8. SLO rules: file valid, and all 9 rules (6 recording, 3 alerts) loaded without an error
+if docker run --rm -v "$MON_DIR/prometheus:/etc/prometheus:ro" --entrypoint promtool "$PROM_IMAGE" \
+     check rules /etc/prometheus/rules/slo-shop-api.yml >/dev/null; then
+  pass "promtool check rules"
+else
+  fail "promtool check rules"
+fi
+RULES="$(curl -s --max-time 5 http://localhost:9090/api/v1/rules || true)"
+RULES_OK="$({ printf '%s' "$RULES" | grep -oE '"health":"ok"' || true; } | wc -l)"
+RULES_BAD="$({ printf '%s' "$RULES" | grep -oE '"health":"(err|unknown)"' || true; } | wc -l)"
+if [ "$RULES_OK" -eq 9 ] && [ "$RULES_BAD" -eq 0 ]; then
+  pass "Prometheus rules: 9 loaded, health ok"
+else
+  fail "Prometheus rules: $RULES_OK ok, $RULES_BAD not ok (expected 9 ok)"
+fi
+
+# 9. Alertmanager: route decision for an SLO alert (nothing is sent) and the webhook secret in the container (never printed)
+ROUTE="$(docker run --rm -v "$MON_DIR/alertmanager:/etc/alertmanager:ro" --entrypoint amtool "$AM_IMAGE" \
+  config routes test --config.file=/etc/alertmanager/alertmanager.yml slo=shop-api-availability || true)"
+if [ "$ROUTE" = "slack-alerts" ]; then
+  pass "Alertmanager route: SLO alerts go to slack-alerts"
+else
+  fail "Alertmanager route: SLO alerts go to '$ROUTE' (expected slack-alerts)"
+fi
+if docker exec alertmanager test -r /run/secrets/slack_webhook_url; then
+  pass "Alertmanager can read the webhook secret"
+else
+  fail "Alertmanager cannot read the webhook secret"
+fi
+
 if [ "$FAILED" -eq 0 ]; then echo "RESULT: PASS"; else echo "RESULT: FAIL"; fi
 exit "$FAILED"

@@ -28,6 +28,8 @@ services:
     volumes:
       - ./alertmanager:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager
+    secrets:
+      - slack_webhook_url               # appears as /run/secrets/slack_webhook_url
     ports:
       - "9093:9093"
     restart: unless-stopped
@@ -90,3 +92,8 @@ volumes:
   prometheus-data:
   alertmanager-data:
   grafana-data:
+
+# Secret files stay on the host only: monitoring/secrets/ is in .gitignore.
+secrets:
+  slack_webhook_url:
+    file: ./secrets/slack_webhook_url
